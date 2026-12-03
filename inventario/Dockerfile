@@ -12,6 +12,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev
 COPY --from=build /app/dist ./dist
+COPY inventario.proto ./inventario.proto
 USER node
 EXPOSE 3001
 CMD ["node", "dist/index.js"]

@@ -1,3 +1,5 @@
+import type { ServiceError } from '@grpc/grpc-js';
+import { HTTP_DE, reservar } from './grpc';
 import express, {Request, Response} from "express";
 import {randomUUID} from "node:crypto"; // ES PARA GENERAR VALORES ALEATOREOS
 import {contarPrimos} from "./calculo"; ///
@@ -34,6 +36,26 @@ app.get ("/health",(_req: Request, res: Response) =>{
     res.json({status:"ok",servicio: "pedidos"});
 });
 
+app.get("/health/ready", async (_req: Request, res: Response) => {
+    const inicio = performance.now();
+    try {
+        const inventario = await fetch(`${INVENTARIO_URL}/health`, {
+            signal: AbortSignal.timeout(1000),
+        });
+        const ms = Math.round(performance.now() - inicio);
+        if (!inventario.ok) {
+            res.status(503).json({ status: "no-listo", inventario: `http-${inventario.status}`, ms });
+            return;
+        }
+        res.json({ status: "listo", inventario: "ok", ms });
+    } catch (error) {
+        const ms = Math.round(performance.now() - inicio);
+        const e = error as Error & { cause?: { code?: string } };
+        const motivo = e.name === "TimeoutError" ? "timeout" : (e.cause?.code ?? e.message);
+        res.status(503).json({ status: "no-listo", inventario: motivo, ms });
+    }
+});
+
 /// listado de pedidos
 app.get("/pedidos",(_req: Request, res: Response) =>{
 
@@ -42,42 +64,25 @@ app.get("/pedidos",(_req: Request, res: Response) =>{
 });
 // saervicio de ingreso de pedidos
 
-app.post("/pedidos",async(req: Request, res: Response )=>{
-const {sku, cantidad}= req.body??{};
-if (typeof sku !== "string" || typeof cantidad !== "number" || cantidad <=0){
-     res.status(400).json ({error: " tipos de datos incorrectos o cantidad negativa"});
-     return;
+app.post("/pedidos", async (req: Request, res: Response) => {
+    const { sku, cantidad } = req.body ?? {};
+    if (typeof sku !== "string" || !Number.isInteger(cantidad) || cantidad <= 0 || cantidad > 2_147_483_647) {
+        res.status(400).json({ error: "sku debe ser texto y cantidad un entero positivo de 32 bits" });
+        return;
+    }
 
-}
-const inicio = performance.now(); // tomar el tiempo de inicio
-
-try{
- const r= await fetch( `${INVENTARIO_URL}/stock/${encodeURIComponent(sku)}`,{
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-       
-        } );
-        if(r.status===404){
-                 res.status(404).json({error: "sku no existe en inventario"});   
-                return;
-        };
-        const stock= ( await r.json()) as { disponible: number};
-        if(stock.disponible < cantidad){
-            res.status(409).json ({error: "stock insuficiente "+ " disponible: "+stock.disponible});
-            return;     
-        }
-        const pedido: Pedido = {id : randomUUID(), sku, cantidad, creadoEn: new Date().toISOString()};
-        pedidos.push(pedido);
-        res.status(201).json(pedido);
-
+    try {
+        await reservar(sku, cantidad, TIMEOUT_MS);
     } catch (error) {
-            const duracionMs= Math.round( performance.now() - inicio);
-            const e = error as Error & { cause ?: {code?: string}};
-            const motivo= e.name=== "TimeoutError" ? "Inventario no constetó en "+ TIMEOUT_MS+"ms" : " NOSE PUDO COENTAR CON iNVENTARIO "+ (e.cause?.code ?? e.message) ;
-            console.error (pedidos + " "+motivo);
-            res.status(503).json({error: "invnetario no disponible "+motivo, duracionMs});      
-}
-});
+        const fallo = error as ServiceError;
+        res.status(HTTP_DE[fallo.code] ?? 502).json({ error: fallo.details || fallo.message });
+        return;
+    }
 
+    const pedido: Pedido = { id: randomUUID(), sku, cantidad, creadoEn: new Date().toISOString() };
+    pedidos.push(pedido);
+    res.status(201).json(pedido);
+});
 
 /////
     function leerN(req: Request):number{

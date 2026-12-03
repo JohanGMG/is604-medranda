@@ -1,43 +1,47 @@
-import express,{Request, Response} from "express";
+import express, { Request, Response } from "express";
+import { iniciarGrpc } from "./grpc";
+import { consultarStock, reservarStock, esperarRetardo, RETARDO_MS } from "./stock";
 
-const PORT= Number(process.env.PORT??3001);
+const PORT = Number(process.env.PORT ?? 3001);
+const app = express();
+app.use(express.json());
 
-const RETARDO_MS=Number(process.env.RETARDO_MS??1000);
-const stock= new Map<string,number>([
-["Laptop-14",5],
-["MOUSE-USB",40],
-["TECLADO-ES",12],
-["MONITOR-24",0]
-
-]);
-const esperar = (ms:number)=> new Promise <void>((r)=> setTimeout(r,ms));
-const app= express();
-
-app.get("/health",(_req: Request, res: Response) =>{
-
-    res.json({status:"ok",servicio: "inventario"});
+app.get("/health", (_req: Request, res: Response) => {
+    res.json({ status: "ok", servicio: "inventario" });
 });
 
-
-app.get("/stock/:sku", async (req: Request<{sku: string}>,res: Response) =>{
-
-    if(RETARDO_MS>0) await esperar ( RETARDO_MS);
-    
-    const disponible= stock.get(req.params.sku);
-
-    if(disponible===undefined){
-        res.status(404).json({error: "sku no encontrado "+req.params.sku});
+app.get("/stock/:sku", async (req: Request<{ sku: string }>, res: Response) => {
+    await esperarRetardo();
+    const { sku } = req.params;
+    const disponible = consultarStock(sku);
+    if (disponible === undefined) {
+        res.status(404).json({ error: "sku no encontrado " + sku });
         return;
     }
-    res.json({sku: req.params.sku, disponible});
-
-    });
-
-
-app.listen(PORT,()=>{
-
-    console.log("servicios de inventario escuchando en el puerto: "+PORT+ " retraso: "+RETARDO_MS+"ms");
+    res.json({ sku, disponible });
 });
 
+app.post("/stock/:sku/reservar", async (req: Request<{ sku: string }>, res: Response) => {
+    const { sku } = req.params;
+    const { cantidad } = req.body ?? {};
+    await esperarRetardo();
+    const resultado = reservarStock(sku, cantidad);
+    switch (resultado.estado) {
+        case "cantidad-invalida":
+            res.status(400).json({ error: "cantidad debe ser un entero mayor que 0" });
+            return;
+        case "sku-desconocido":
+            res.status(404).json({ error: "sku no encontrado " + sku });
+            return;
+        case "stock-insuficiente":
+            res.status(409).json({ error: "stock insuficiente", sku, disponible: resultado.disponible, solicitado: cantidad });
+            return;
+        case "reservado":
+            res.json(resultado.reserva);
+    }
+});
 
-
+iniciarGrpc();
+app.listen(PORT, () => {
+    console.log("Inventario HTTP escuchando en " + PORT + " con retardo de " + RETARDO_MS + " ms");
+});
