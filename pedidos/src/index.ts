@@ -21,7 +21,8 @@ interface Pedido {
     creadoEn: string;
 }
 
-const pedidos: Pedido []=[];
+const pedidosPorClave = new Map<string, Pedido>();
+const clavesEnCurso = new Set<string>();
 const app= express();
 app.use(express.json());
 app.use(medirRutas);
@@ -59,7 +60,7 @@ app.get("/health/ready", async (_req: Request, res: Response) => {
 /// listado de pedidos
 app.get("/pedidos",(_req: Request, res: Response) =>{
 
-    res.json(pedidos);
+    res.json([...pedidosPorClave.values()]);
 
 });
 // saervicio de ingreso de pedidos
@@ -71,17 +72,40 @@ app.post("/pedidos", async (req: Request, res: Response) => {
         return;
     }
 
-    try {
-        await reservar(sku, cantidad, TIMEOUT_MS);
-    } catch (error) {
-        const fallo = error as ServiceError;
-        res.status(HTTP_DE[fallo.code] ?? 502).json({ error: fallo.details || fallo.message });
+    const clave = req.get("Idempotency-Key")?.trim() || randomUUID();
+    if (clavesEnCurso.has(clave)) {
+        console.log(`[pedidos] clave=${clave} en curso HTTP 409`);
+        res.status(409).json({ error: "Ya se está procesando un pedido con esta clave" });
         return;
     }
 
-    const pedido: Pedido = { id: randomUUID(), sku, cantidad, creadoEn: new Date().toISOString() };
-    pedidos.push(pedido);
-    res.status(201).json(pedido);
+    const previo = pedidosPorClave.get(clave);
+    if (previo) {
+        if (previo.sku !== sku || previo.cantidad !== cantidad) {
+            console.log(`[pedidos] clave=${clave} datos distintos HTTP 422`);
+            res.status(422).json({ error: "La clave ya se usó con otros datos" });
+            return;
+        }
+        console.log(`[pedidos] clave=${clave} pedido repetido HTTP 201`);
+        res.set("Idempotent-Replayed", "true").status(201).json(previo);
+        return;
+    }
+
+    clavesEnCurso.add(clave);
+    try {
+        await reservar(sku, cantidad, clave, TIMEOUT_MS);
+        const pedido: Pedido = { id: randomUUID(), sku, cantidad, creadoEn: new Date().toISOString() };
+        pedidosPorClave.set(clave, pedido);
+        console.log(`[pedidos] clave=${clave} pedido creado HTTP 201`);
+        res.status(201).json(pedido);
+    } catch (error) {
+        const fallo = error as ServiceError;
+        const status = HTTP_DE[fallo.code] ?? 502;
+        console.error(`[pedidos] clave=${clave} error de Inventario HTTP ${status}`);
+        res.status(status).json({ error: fallo.details || fallo.message });
+    } finally {
+        clavesEnCurso.delete(clave);
+    }
 });
 
 /////

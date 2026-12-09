@@ -1,5 +1,5 @@
 import express, { Request, Response } from "express";
-import { iniciarGrpc } from "./grpc";
+import { caos, iniciarGrpc } from "./grpc";
 import { consultarStock, reservarStock, esperarRetardo, RETARDO_MS } from "./stock";
 
 const PORT = Number(process.env.PORT ?? 3001);
@@ -8,6 +8,17 @@ app.use(express.json());
 
 app.get("/health", (_req: Request, res: Response) => {
     res.json({ status: "ok", servicio: "inventario" });
+});
+
+app.post("/caos", (req: Request, res: Response) => {
+    const lentas = req.body?.lentas ?? 1;
+    if (!Number.isSafeInteger(lentas) || lentas < 0) {
+        res.status(400).json({ error: "lentas debe ser un entero no negativo" });
+        return;
+    }
+    caos.lentas = lentas;
+    console.log(`[inventario] caos lentas=${lentas}`);
+    res.json({ lentas });
 });
 
 app.get("/stock/:sku", async (req: Request<{ sku: string }>, res: Response) => {
